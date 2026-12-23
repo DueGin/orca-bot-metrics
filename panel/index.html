@@ -395,13 +395,17 @@
 (() => {
   'use strict'
   // Display language: Orca's UI locale (zh, zh-CN, zh-TW …), then the browser's language, else English.
-  const LOCALE = (() => {
+  // Orca sends its locale with the `hello` message after the frame says it is ready; before that
+  // `window.orca.locale` falls back to navigator.language. The shell emits `theme` right after setting
+  // the locale, so the theme listener re-reads it and reloads the worker's localized text.
+  const readLocale = () => {
     const pick = (...xs) => { for (const x of xs) if (typeof x === 'string' && x.trim()) return x.trim(); return 'en' }
     const o = typeof window !== 'undefined' ? window.orca : null
     const nav = typeof navigator !== 'undefined' ? navigator.language : ''
     return pick(o && o.locale, nav)
-  })()
-  const LANG = /^zh/i.test(LOCALE) ? 'zh' : 'en'
+  }
+  let LOCALE = readLocale()
+  let LANG = /^zh/i.test(LOCALE) ? 'zh' : 'en'
   const I18N = {
     en: {
       'view.usage': 'Usage', 'view.optimize': 'Optimize', 'view.where': 'Where tokens go', 'view.canvas': 'Canvas',
@@ -923,6 +927,15 @@
   const boardStage = (s) => (I18N[LANG] && Object.prototype.hasOwnProperty.call(I18N[LANG], 'board.stage.' + s) ? t('board.stage.' + s) : s)
   const milestoneName = (m) => (m === '(no milestone)' ? t('milestone.none') : m)
   const dayName = (i) => t('day.' + (((Number(i) % 7) + 7) % 7))
+  function syncLocale() {
+    const next = readLocale()
+    if (next === LOCALE) return false
+    LOCALE = next
+    const nextLang = /^zh/i.test(next) ? 'zh' : 'en'
+    const changed = nextLang !== LANG
+    LANG = nextLang
+    return changed
+  }
 
   // Bot Metrics. Talks only to this plugin's worker: metrics.get, canvas.get, board.get, artifacts.*, session.get, markers.*.
 
@@ -1019,13 +1032,18 @@
   }
   const errText = (e) => (e && (e.code ? e.code + ': ' : '') + (e.message || e)) || t('err.couldNotRead')
   let poll = 0
+  let loadSeq = 0
   async function load(refresh, quiet) {
     clearTimeout(poll)
+    const seq = ++loadSeq
     if (!quiet) { S.loading = true; S.err = ''; render() }
     try {
-      S.data = await call('metrics.get', { days: S.days, refresh: !!refresh, filter: S.filter, locale: LOCALE }, 180000)
+      const data = await call('metrics.get', { days: S.days, refresh: !!refresh, filter: S.filter, locale: LOCALE }, 180000)
+      if (seq !== loadSeq) return
+      S.data = data
       S.anim = !quiet
     } catch (e) {
+      if (seq !== loadSeq) return
       S.err = errText(e)
     }
     S.loading = false
@@ -1058,7 +1076,7 @@
     if (S.view === 'board') render()
   }
   // ---------- Artifacts ----------
-  const AK = { build: [t('ak.build'), 'var(--grn)'], design: [t('ak.design'), 'var(--pnk)'], media: [t('ak.media'), 'var(--blu)'], doc: [t('ak.doc'), 'var(--yel)'], page: [t('ak.page'), 'var(--tea)'], link: [t('ak.link'), 'var(--vio)'] }
+  const AK = { build: ['ak.build', 'var(--grn)'], design: ['ak.design', 'var(--pnk)'], media: ['ak.media', 'var(--blu)'], doc: ['ak.doc', 'var(--yel)'], page: ['ak.page', 'var(--tea)'], link: ['ak.link', 'var(--vio)'] }
   const A = { data: null, loading: false, project: '', kind: '', q: '', ms: '', bot: '', when: '', sort: 'new', sel: null, open: '', prev: {}, thumbs: {}, tbusy: false, confirm: false, busy: false, toast: '' }
   async function loadArtifacts(refresh) {
     A.loading = true; render()
@@ -1221,11 +1239,11 @@
       <div class="af-top"><span class="sz">${t(v.total === 1 ? 'art.items.one' : 'art.items.other', { n: v.total, size: afSize(v.totalBytes) || '0 B' })}</span>${pick}<span class="sp" style="flex:1"></span>
         <label class="af-search">⌕<input id="afq" type="search" placeholder="${t('art.search.ph')}" value="${esc(A.q)}"></label>
         <button class="btn ${A.sel ? 'on' : ''}" data-act="afselect">${A.sel ? t('art.selecting') : t('art.select')}</button></div>
-      <div class="af-tabs"><button class="af-tab ${A.kind ? '' : 'on'}" style="--c:var(--tx2)" data-act="afkind" data-k="">${t('art.all')} <b>${v.total}</b></button>${Object.entries(AK).map(([k, [l, c]]) => `<button class="af-tab ${A.kind === k ? 'on' : ''}" style="--c:${c}" data-act="afkind" data-k="${k}"><i></i>${l} <b>${v.counts[k] || 0}</b></button>`).join('')}</div>
+      <div class="af-tabs"><button class="af-tab ${A.kind ? '' : 'on'}" style="--c:var(--tx2)" data-act="afkind" data-k="">${t('art.all')} <b>${v.total}</b></button>${Object.entries(AK).map(([k, [l, c]]) => `<button class="af-tab ${A.kind === k ? 'on' : ''}" style="--c:${c}" data-act="afkind" data-k="${k}"><i></i>${t(l)} <b>${v.counts[k] || 0}</b></button>`).join('')}</div>
       <div class="af-filters">${sel('afms', A.ms, mss.map((m) => [m, milestoneName(m)]), t('art.filter.milestone'))}${sel('afbot', A.bot, bots.map((b) => [b, b]), t('art.filter.bot'))}${sel('afwhen', A.when, [['today', t('art.time.today')], ['week', t('art.time.week')], ['month', t('art.time.month')]], t('art.filter.anytime'))}
         ${A.ms || A.bot || A.when || A.q ? `<button class="clr" data-act="afclear">${t('art.clear')}</button>` : ''}<span class="sp" style="flex:1"></span>${sel('afsort', A.sort === 'big' ? 'big' : '', [['big', t('art.sort.biggest')]], t('art.sort.newest'))}</div>
-      ${v.totalBytes ? `<div class="af-meter" data-tip="${esc(t('art.meter.tip'))}">${bytes.map(([k, b]) => `<i style="width:${(b / v.totalBytes) * 100}%;background:${AK[k][1]}" data-tip="${esc(AK[k][0])}: ${afSize(b)}"></i>`).join('')}</div>
-        <div class="af-legend">${bytes.map(([k, b]) => `<span><i style="background:${AK[k][1]}"></i>${AK[k][0]} ${afSize(b)}</span>`).join('')}</div>` : ''}
+      ${v.totalBytes ? `<div class="af-meter" data-tip="${esc(t('art.meter.tip'))}">${bytes.map(([k, b]) => `<i style="width:${(b / v.totalBytes) * 100}%;background:${AK[k][1]}" data-tip="${esc(t(AK[k][0]))}: ${afSize(b)}"></i>`).join('')}</div>
+        <div class="af-legend">${bytes.map(([k, b]) => `<span><i style="background:${AK[k][1]}"></i>${t(AK[k][0])} ${afSize(b)}</span>`).join('')}</div>` : ''}
       ${list.length ? groups.map(([d, l]) => `<div class="af-day"><span>${esc(afDayLabel(d))}</span><span class="mono">${l.length}</span></div><div class="af-grid">${l.map(afCard).join('')}</div>`).join('') : `<div class="mu" style="padding:30px 4px">${t('art.noMatch')} <button class="btn" data-act="afclear">${t('art.clear')}</button></div>`}
     </div>`
     const bar = A.sel ? `<div class="af-selbar"><span>${t('art.selected', { n: A.sel.size })}${selSize ? ` · <span class="mono">${afSize(selSize)}</span>` : ''}</span><button class="btn all" data-act="afall">${t('art.selectAll')}</button><button class="btn" data-act="afselect">${t('art.cancel')}</button><button class="btn af-del" data-act="afdel" ${A.sel.size ? '' : 'disabled'}>${t('art.delete', { n: A.sel.size || '' })}</button></div>` : ''
@@ -1455,11 +1473,12 @@
     } catch (e) { B2.msg = errText(e); render() }
   }
 
-  const LIMIT = { '5h': t('limit.5h'), week: t('limit.week'), model: t('limit.model'), limit: t('limit.limit') }
+  const LIMIT = { '5h': 'limit.5h', week: 'limit.week', model: 'limit.model', limit: 'limit.limit' }
+  const limitLabel = (kind) => t(LIMIT[kind] || 'limit.limit')
   const runsN = (n) => t(n === 1 ? 'runs.one' : 'runs.other', { n })
   function limitsTable(list) {
     return `<div class="tbl" style="--cols:96px minmax(100px,1fr) minmax(110px,1fr) 96px minmax(110px,1fr) minmax(110px,1fr);--ncols:84px minmax(80px,1fr) minmax(90px,1fr) minmax(90px,1fr)"><div class="h"><span>${t('limits.col.hit')}</span><span>${t('limits.col.limit')}</span><span>${t('limits.col.stopped')}</span><span class="hide-n">${t('limits.col.reset')}</span><span>${t('limits.col.resumed')}</span><span class="hide-n">${t('limits.col.new')}</span></div>
-      ${list.map((g) => `<div class="r"><span class="s">${esc(dt(g.at))}</span><span style="font-family:var(--sans)">${esc(LIMIT[g.kind] || g.kind)}</span><span>${runsN(g.runs)} · <b>${fmt(g.before)}</b></span>
+      ${list.map((g) => `<div class="r"><span class="s">${esc(dt(g.at))}</span><span style="font-family:var(--sans)">${esc(limitLabel(g.kind))}</span><span>${runsN(g.runs)} · <b>${fmt(g.before)}</b></span>
         <span class="s hide-n" ${g.resetSeen ? `data-tip="${esc(t('limits.noReset.tip'))}"` : ''}>${g.reset ? esc(dt(g.reset)) + (g.resetSeen ? ' ~' : '') : '–'}</span>
         <span style="${g.after ? 'color:var(--red)' : ''}">${runsN(g.resumed)} · <b>${fmt(g.after)}</b></span><span class="hide-n">${runsN(g.woke)} · ${fmt(g.wokeTokens)}</span></div>`).join('')}</div>`
   }
@@ -1492,8 +1511,8 @@
     const xOf = (t) => (t < s.from || t > s.from + n * s.step ? null : ((t - s.from) / (n * s.step)) * W)
     const lims = (d.limits || []).map((g) => {
       const xa = xOf(g.at), xr = g.reset ? xOf(g.reset) : null
-      return (xa == null ? '' : `<line x1="${xa}" x2="${xa}" y1="0" y2="${base}" stroke="var(--red)" stroke-width="1.5" vector-effect="non-scaling-stroke"/><rect x="${xa - 6}" y="0" width="12" height="${base}" fill="transparent" data-tip="${esc(t('timeline.limitHit.tip', { limit: LIMIT[g.kind] || t('limit.limit'), dt: dt(g.at), n: g.runs }))}"/>`) +
-        (xr == null ? '' : `<line x1="${xr}" x2="${xr}" y1="0" y2="${base}" stroke="var(--grn)" stroke-width="1.5" stroke-dasharray="2 3" vector-effect="non-scaling-stroke"/><rect x="${xr - 6}" y="0" width="12" height="${base}" fill="transparent" data-tip="${esc(t('timeline.limitReset.tip', { limit: LIMIT[g.kind] || t('limit.limit'), dt: dt(g.reset), resumed: g.resumed, after: fmt(g.after), woke: g.woke, wokeTokens: fmt(g.wokeTokens) }))}"/>`)
+      return (xa == null ? '' : `<line x1="${xa}" x2="${xa}" y1="0" y2="${base}" stroke="var(--red)" stroke-width="1.5" vector-effect="non-scaling-stroke"/><rect x="${xa - 6}" y="0" width="12" height="${base}" fill="transparent" data-tip="${esc(t('timeline.limitHit.tip', { limit: limitLabel(g.kind), dt: dt(g.at), n: g.runs }))}"/>`) +
+        (xr == null ? '' : `<line x1="${xr}" x2="${xr}" y1="0" y2="${base}" stroke="var(--grn)" stroke-width="1.5" stroke-dasharray="2 3" vector-effect="non-scaling-stroke"/><rect x="${xr - 6}" y="0" width="12" height="${base}" fill="transparent" data-tip="${esc(t('timeline.limitReset.tip', { limit: limitLabel(g.kind), dt: dt(g.reset), resumed: g.resumed, after: fmt(g.after), woke: g.woke, wokeTokens: fmt(g.wokeTokens) }))}"/>`)
     }).join('')
     const peak = s.tokens.indexOf(max)
     const totCalls = s.calls.reduce((a, b) => a + b, 0)
@@ -1568,7 +1587,7 @@
   }
 
   // ---------- optimize ----------
-  const EFF = { quick: [t('eff.quick'), 'var(--grn)'], medium: [t('eff.medium'), 'var(--yel)'], bigger: [t('eff.bigger'), 'var(--org)'] }
+  const EFF = { quick: ['eff.quick', 'var(--grn)'], medium: ['eff.medium', 'var(--yel)'], bigger: ['eff.bigger', 'var(--org)'] }
   function optimizeView(d) {
     const w = d.where, ins = w.insights
     if (!ins.length) return panel(t('view.optimize'), 'var(--grn)', empty(t('opt.empty.title'), `<p>${t('opt.empty.body')}</p>`)) + budgetPanel(d)
@@ -1598,7 +1617,7 @@
     const sts = (i.stations || []).slice(0, 3).map(([k, v]) => `<span class="who st" data-act="filter" data-k="kind" data-v="${esc(k)}" data-tip="${esc(t('opt.station.tip', { k: kindLabel(k), n: fmt(v) }))}">${esc(kindLabel(k))} <b>${fmt(v)}</b></span>`).join('')
     const see = i.id === 'noreply' || i.id === 'long' || i.id === 'cold' ? `data-act="view" data-v="runs"` : i.id === 'limit' ? `data-act="view" data-v="usage"` : i.cat ? `data-act="gocat" data-c="${esc(i.cat)}"` : ''
     return `<article class="idea" style="--c:${col}">
-      <div class="top"><span class="rank">${String(n + 1).padStart(2, '0')}</span><h3>${esc(i.title)}<div style="margin-top:6px"><span class="eff" style="color:${col}">${lab}</span></div></h3>
+      <div class="top"><span class="rank">${String(n + 1).padStart(2, '0')}</span><h3>${esc(i.title)}<div style="margin-top:6px"><span class="eff" style="color:${col}">${t(lab)}</span></div></h3>
         <div class="save"><b>−${fmt(i.save)}</b><span>${t('opt.save.sub', { now: fmt(i.now), pct: p1(pct(i.save, tot)) })}</span></div></div>
       <p>${esc(i.detail)}</p>
       ${i.steps && i.steps.length ? `<ol>${i.steps.map((x) => `<li>${esc(x)}</li>`).join('')}</ol>` : ''}
@@ -1750,10 +1769,10 @@
   }
 
   // ---------- milestones ----------
-  const STUCK = { 'needs-human-old': t('stuck.needs-human-old'), 'eta-slipped': t('stuck.eta-slipped'), 'stage-old': t('stuck.stage-old'),
-    'max-rounds': t('stuck.max-rounds'), 'preready-old': t('stuck.preready-old'), 'milestone-late': t('stuck.milestone-late'), 'dep-stuck': t('stuck.dep-stuck') }
+  const STUCK = { 'needs-human-old': 'stuck.needs-human-old', 'eta-slipped': 'stuck.eta-slipped', 'stage-old': 'stuck.stage-old',
+    'max-rounds': 'stuck.max-rounds', 'preready-old': 'stuck.preready-old', 'milestone-late': 'stuck.milestone-late', 'dep-stuck': 'stuck.dep-stuck' }
   const MV_COL = { ok: 'var(--grn)', risk: 'var(--yel)', late: 'var(--red)', unknown: 'var(--mu)', parked: 'var(--mu)' }
-  const MV_PART = [['done', t('mvpart.done'), 'var(--grn)'], ['ship', t('mvpart.ship'), 'var(--tea)'], ['build', t('mvpart.build'), 'var(--blu)'], ['queue', t('mvpart.queue'), 'var(--vio)'], ['early', t('mvpart.early'), 'var(--line2)']]
+  const MV_PART = [['done', 'mvpart.done', 'var(--grn)'], ['ship', 'mvpart.ship', 'var(--tea)'], ['build', 'mvpart.build', 'var(--blu)'], ['queue', 'mvpart.queue', 'var(--vio)'], ['early', 'mvpart.early', 'var(--line2)']]
   const mvDay = (d) => Date.UTC(+d.slice(0, 4), +d.slice(5, 7) - 1, +d.slice(8, 10))
   const mvShort = (d) => d ? new Date(mvDay(d)).toLocaleDateString(LANG === 'zh' ? 'zh-CN' : 'en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' }) : '–'
   const mvDays = (a, b) => Math.round((mvDay(b) - mvDay(a)) / 864e5)
@@ -1800,8 +1819,8 @@
       <div class="top">${mvRing(m.total ? m.closed / m.total : 0, col, 68, 8)}
         <div style="min-width:0"><h3>${m.goal ? `<span class="mv-goal">${esc(m.goal)}</span>` : ''}${esc(milestoneName(m.title.replace(/^G\d+ · /, '')))}</h3>
           <div class="st mv-${m.status}">${esc(mvStatus(m))}${when}</div></div></div>
-      <div class="mv-seg">${MV_PART.map(([k, l, c]) => m.parts[k] ? `<i style="width:${m.parts[k] / mtot * 100}%;background:${c}" data-tip="${l} ${m.parts[k]}"></i>` : '').join('')}</div>
-      <div class="mv-segl">${MV_PART.map(([k, l, c]) => `<span><b style="color:${m.parts[k] ? 'var(--tx)' : 'var(--mu)'}">${m.parts[k]}</b><i style="background:${c}"></i>${l}</span>`).join('')}</div>
+      <div class="mv-seg">${MV_PART.map(([k, l, c]) => m.parts[k] ? `<i style="width:${m.parts[k] / mtot * 100}%;background:${c}" data-tip="${t(l)} ${m.parts[k]}"></i>` : '').join('')}</div>
+      <div class="mv-segl">${MV_PART.map(([k, l, c]) => `<span><b style="color:${m.parts[k] ? 'var(--tx)' : 'var(--mu)'}">${m.parts[k]}</b><i style="background:${c}"></i>${t(l)}</span>`).join('')}</div>
       <div class="mv-foot"><span>${t('mv.card.tasks', { n: m.total })}${m.tokens ? ` · <span class="mono">${fmt(m.tokens)}</span> ${t('usage.kpi.tokens')}` : ''}</span>
         <span>${stuck}</span></div></button>`
   }
@@ -1848,7 +1867,7 @@
     const right = `${due}${fc} · <span class="mv-${m.status}">${esc(mvStatus(m).split(' · ')[0])}</span>`
     const rows = m.tasks.map((x) => `<div class="r"><span><a href="${esc(x.url)}" target="_blank">${esc(x.ref.replace('issue', ''))}</a></span><span style="font-family:var(--sans)" class="ell">${esc(x.title)}</span>
       <span><span class="tag" style="margin:0">${esc(boardStage(x.stage))}</span></span><span class="num s">${esc(x.promised || '–')}</span><span class="num ${x.slipped ? 'up' : ''}">${esc(x.eta || '–')}</span>
-      <span class="hide-n">${x.stuck.map((k) => `<span class="tag warn" data-tip="${esc((x.reason || '') + (x.who ? t('mv.task.who', { who: x.who }) : ''))}">${esc(STUCK[k] || k)}</span>`).join('')}</span><span class="num y">${x.tokens ? fmt(x.tokens) : '–'}</span></div>`).join('')
+      <span class="hide-n">${x.stuck.map((k) => `<span class="tag warn" data-tip="${esc((x.reason || '') + (x.who ? t('mv.task.who', { who: x.who }) : ''))}">${esc(STUCK[k] ? t(STUCK[k]) : k)}</span>`).join('')}</span><span class="num y">${x.tokens ? fmt(x.tokens) : '–'}</span></div>`).join('')
     const tbl = m.tasks.length ? `<div class="tbl" style="--cols:58px minmax(120px,1.6fr) 92px 82px 82px minmax(90px,1.2fr) 64px;--ncols:50px minmax(90px,1fr) 80px 70px 70px 56px">
       <div class="h"><span>${t('mv.task.col.task')}</span><span>${t('mv.task.col.title')}</span><span>${t('mv.task.col.stage')}</span><span class="num">${t('mv.task.col.promised')}</span><span class="num">${t('mv.task.col.eta')}</span><span class="hide-n">${t('mv.task.col.stuck')}</span><span class="num">${t('mv.task.col.tokens')}</span></div>${rows}</div>` : `<div class="mu">${t('mv.task.noOpen')}</div>`
     return mvCard(m, B.data.overview.today).replace('<button class="mv-card"', '<div class="mv-card" style="cursor:default;margin-bottom:12px"').replace(/<\/button>$/, '</div>') + panel(esc(milestoneName(m.title)), MV_COL[m.status], tbl, right)
@@ -2272,7 +2291,14 @@
   let lastW = window.innerWidth
   window.addEventListener('resize', () => { if (Math.abs(window.innerWidth - lastW) > 30) { lastW = window.innerWidth; C.fitted = false; frame() } })
 
-  if (window.orca && window.orca.on) window.orca.on('theme', () => render())
+  if (window.orca && window.orca.on) {
+    window.orca.on('theme', () => {
+      const langChanged = syncLocale()
+      render()
+      // The worker localizes saving ideas for the locale sent in metrics.get; fetch again in the new language.
+      if (langChanged) load(false, true)
+    })
+  }
   render()
   load(false)
 })()
